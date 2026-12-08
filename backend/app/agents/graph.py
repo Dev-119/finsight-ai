@@ -1,0 +1,282 @@
+import operator
+from datetime import UTC, datetime
+from typing import Annotated, Any, TypedDict
+from uuid import UUID
+
+from langgraph.constants import END, START, Send
+from langgraph.graph import StateGraph
+from pydantic import ValidationError
+
+from app.agents.analysis import analyze_evidence
+from app.agents.financial_calculations import calculate_financial_metrics
+from app.agents.schemas import AgentFinding, EvidenceClaim, Specialty
+from app.agents.sources import collect_evidence
+from app.agents.web_research import research_with_web_search
+from app.core.config import settings
+from app.db.session import SessionFactory
+from app.models.agent_execution import AgentExecution
+
+SPECIALTIES = tuple(Specialty)
+SPECIALIST_LABELS = {
+    Specialty.FINANCIAL: "Financial analysis",
+    Specialty.MARKET: "Market research",
+    Specialty.NEWS: "News research",
+    Specialty.COMPETITORS: "Competitor research",
+    Specialty.RISK: "Risk analysis",
+}
+
+
+class ResearchState(TypedDict, total=False):
+    job_id: str
+    company: str
+    prompt: str
+    plan: list[str]
+    execution_ids: dict[str, str]
+    findings: Annotated[list[dict[str, Any]], operator.add]
+    verified_findings: list[dict[str, Any]]
+    report: dict[str, Any]
+
+
+class SpecialistInput(TypedDict):
+    job_id: str
+    company: str
+    prompt: str
+    specialty: str
+    execution_id: str
+
+
+def plan_research(_: ResearchState) -> dict[str, list[str]]:
+    # Independent domains are dispatched together by LangGraph's Send fan-out.
+    return {"plan": [specialty.value for specialty in SPECIALTIES]}
+
+
+def dispatch_specialists(state: ResearchState) -> list[Send]:
+    return [
+        Send(
+            "specialist",
+            {
+                "job_id": state["job_id"],
+                "company": state["company"],
+                "prompt": state["prompt"],
+                "specialty": specialty,
+                "execution_id": state["execution_ids"][specialty],
+            },
+        )
+        for specialty in state["plan"]
+    ]
+
+
+async def set_execution_state(
+    execution_id: str,
+    status: str,
+    *,
+    output_data: dict[str, Any] | None = None,
+    error_message: str | None = None,
+    started: bool = False,
+) -> None:
+    async with SessionFactory() as session:
+        execution = await session.get(AgentExecution, UUID(execution_id))
+        if execution is None:
+            return
+        now = datetime.now(UTC)
+        if started:
+            execution.started_at = now
+        if status in {"succeeded", "failed", "skipped"}:
+            execution.finished_at = now
+        execution.status = status
+        execution.output_data = output_data
+        execution.error_message = error_message
+        await session.commit()
+
+
+async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any]]]:
+    specialty = Specialty(state["specialty"])
+    await set_execution_state(state["execution_id"], "running", started=True)
+
+    try:
+        sources = await collect_evidence(specialty, state["company"], state["prompt"])
+        computed_metrics: list[dict[str, Any]] = []
+        if specialty == Specialty.FINANCIAL:
+            for source in sources:
+                if source.data is None:
+                    continue
+                calculated = calculate_financial_metrics(source.data)
+                computed_metrics.append(
+                    {
+                        "source_id": source.id,
+                        "values": {
+                            name: str(value) if value is not None else None
+                            for name, value in calculated.items()
+                        },
+                    }
+                )
+        if not sources and settings.openai_api_key is not None:
+            finding = await research_with_web_search(
+                specialty, state["company"], state["prompt"], computed_metrics
+            )
+            execution_status = "succeeded" if finding.sources else "skipped"
+        elif not sources:
+            finding = AgentFinding(
+                specialty=specialty,
+                status="unavailable",
+                summary=(
+                    f"{SPECIALIST_LABELS[specialty]} could not produce findings because no "
+                    "source connector is configured for this domain."
+                ),
+                limitations=["No evidence source was retrieved; no factual claims were made."],
+            )
+            execution_status = "skipped"
+        else:
+            analysis = await analyze_evidence(
+                specialty,
+                state["company"],
+                state["prompt"],
+                sources,
+                computed_metrics,
+            )
+            finding = AgentFinding(
+                specialty=specialty,
+                status="complete",
+                summary=(
+                    f"Reviewed {len(sources)} source record(s); see the cited claims below."
+                ),
+                claims=analysis.claims,
+                sources=sources,
+                metrics=computed_metrics,
+                limitations=analysis.limitations,
+            )
+            execution_status = "succeeded"
+        await set_execution_state(
+            state["execution_id"], execution_status, output_data=finding.as_json()
+        )
+    except Exception as exc:
+        finding = AgentFinding(
+            specialty=specialty,
+            status="failed",
+            summary=f"{SPECIALIST_LABELS[specialty]} did not complete.",
+            limitations=["The specialist encountered an error; no factual claims were included."],
+        )
+        await set_execution_state(
+            state["execution_id"],
+            "failed",
+            output_data=finding.as_json(),
+            error_message=type(exc).__name__,
+        )
+    return {"findings": [finding.as_json()]}
+
+
+def verify_findings(state: ResearchState) -> dict[str, list[dict[str, Any]]]:
+    verified: list[dict[str, Any]] = []
+    for raw_finding in state.get("findings", []):
+        try:
+            finding = AgentFinding.model_validate(raw_finding)
+        except ValidationError:
+            continue
+        source_ids = {source.id for source in finding.sources}
+        finding.metrics = [
+            metric
+            for metric in finding.metrics
+            if metric.get("source_id") in source_ids
+        ]
+        supported_claims: list[EvidenceClaim] = []
+        omitted_claims = False
+        for claim in finding.claims:
+            if claim.citation_ids and set(claim.citation_ids).issubset(source_ids):
+                supported_claims.append(claim)
+            else:
+                omitted_claims = True
+        if omitted_claims:
+            finding.limitations.append("Claims without matching source citations were omitted.")
+        finding.claims = supported_claims
+        verified.append(finding.as_json())
+    return {"verified_findings": verified}
+
+
+def render_report(state: ResearchState) -> dict[str, dict[str, Any]]:
+    findings = [AgentFinding.model_validate(item) for item in state.get("verified_findings", [])]
+    sources_by_id = {source.id: source for finding in findings for source in finding.sources}
+    claim_count = sum(len(finding.claims) for finding in findings)
+    if claim_count:
+        summary = (
+            f"The research workflow produced {claim_count} claim(s) supported by "
+            f"{len(sources_by_id)} source record(s). Each specialist's coverage and limitations "
+            "are listed below."
+        )
+    elif sources_by_id:
+        summary = (
+            "Sources were retrieved, but no claims passed citation validation. "
+            "The report includes the source records and specialist limitations."
+        )
+    else:
+        summary = (
+            "The research workflow completed, but no source connectors returned evidence. "
+            "No company-specific financial or market claims were generated."
+        )
+
+    sections: list[str] = [
+        "# Research coverage",
+        "This report contains only claims that passed source ID validation.",
+    ]
+    for finding in findings:
+        sections.extend(
+            [
+                f"## {SPECIALIST_LABELS[finding.specialty]}",
+                f"Status: **{finding.status}**",
+                finding.summary,
+            ]
+        )
+        if finding.claims:
+            sections.extend(
+                f"- {claim.statement} "
+                + " ".join(f"[{citation_id}]" for citation_id in claim.citation_ids)
+                for claim in finding.claims
+            )
+        if finding.metrics:
+            sections.extend(
+                [
+                    "### Deterministically calculated metrics",
+                    "| Metric | Value | Source |",
+                    "| --- | ---: | --- |",
+                ]
+            )
+            for metric_set in finding.metrics:
+                source_id = metric_set["source_id"]
+                for name, value in metric_set["values"].items():
+                    display_value = value if value is not None else "Unavailable"
+                    sections.append(f"| {name} | {display_value} | [{source_id}] |")
+        if finding.limitations:
+            sections.append("Limitations: " + " ".join(finding.limitations))
+    sections.append("## Sources")
+    if sources_by_id:
+        sections.extend(
+            f"- [{source.id}] {source.title} — {source.publisher} ({source.url})"
+            for source in sources_by_id.values()
+        )
+    else:
+        sections.append("No sources were retrieved.")
+
+    return {
+        "report": {
+            "title": f"Equity research: {state['company']}",
+            "executive_summary": summary,
+            "body_markdown": "\n\n".join(sections),
+            "citations": [
+                source.model_dump(mode="json", exclude={"data"})
+                for source in sources_by_id.values()
+            ],
+        }
+    }
+
+
+def build_research_graph():
+    graph = StateGraph(ResearchState)
+    graph.add_node("plan", plan_research)
+    graph.add_node("specialist", run_specialist)
+    graph.add_node("verify", verify_findings)
+    graph.add_node("render", render_report)
+    graph.add_edge(START, "plan")
+    graph.add_conditional_edges("plan", dispatch_specialists, ["specialist"])
+    graph.add_edge("specialist", "verify")
+    graph.add_edge("verify", "render")
+    graph.add_edge("render", END)
+    return graph.compile()
