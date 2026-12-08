@@ -14,5 +14,5 @@ jobs:
           python-version: '3.12'
       - run: pip install -e '.[dev]'
         working-directory: backend
-      - run: ruff check app
+      - run: ruff check app migrations
         working-directory: backend
