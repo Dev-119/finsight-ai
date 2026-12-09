@@ -11,7 +11,7 @@ A multi-agent financial research platform. This repository starts with a local-f
 
 ## Quick start
 
-1. Copy `.env.example` to `.env`, replace the SEC contact placeholder with your contact email, and add an OpenAI API key if you want web research and model analysis.
+1. Copy `.env.example` to `.env`, replace the SEC contact placeholder with your contact email, add an Alpha Vantage API key for historical stock data, and add an OpenAI API key if you want web research and model analysis.
 2. If Docker Desktop is installed under your user account, add its bundled CLI to this shell: `export PATH="$HOME/Applications/Docker.app/Contents/Resources/bin:$PATH"`.
 3. Start infrastructure: `docker compose up -d postgres redis`.
 4. Apply the database schema and start the API: `cd backend && source .venv/bin/activate && alembic upgrade head && uvicorn app.main:app --reload`.
@@ -35,15 +35,19 @@ Create a job with `POST /api/v1/research-jobs`, for example:
 
 ## Phase 2: agent orchestration
 
-Research jobs are dispatched through Celery and coordinated by a LangGraph fan-out workflow with financial, market, news, competitor, and risk specialists. Findings are checked against returned source URLs before they enter the report, and agent attempts and results are persisted. When `OPENAI_API_KEY` is configured, each specialist can perform one hosted web search and produce source-linked claims. Without it, the specialists mark their sections unavailable. Web search and model tokens can incur OpenAI API charges; one research job can issue up to five specialist requests.
+Research jobs are dispatched through Celery and coordinated by a LangGraph fan-out workflow with financial, market, news, competitor, and risk specialists. Findings are checked against returned source URLs before they enter the report, and agent attempts and results are persisted. SEC filings and Alpha Vantage daily data are available through their configured connectors; specialists without a source for their domain report that limitation. When `OPENAI_API_KEY` is configured, each specialist may use one hosted web search for source-linked claims. Web search and model tokens can incur OpenAI API charges; one research job can issue up to five specialist requests.
 
 ## Phase 3: primary financial source
 
-The financial specialist uses SEC EDGAR company facts for recognized SEC filer names or tickers. Annual and quarterly filing values retain SEC filing URLs and period-end metadata; common ratios and cash-flow metrics are calculated in Python. SEC requests use the configured `SEC_USER_AGENT` contact string. Companies without SEC filings, including most non-U.S. listings, need another provider or the configured OpenAI web-search path; market, news, competitor, and risk sections still rely on web research.
+The financial specialist uses SEC EDGAR company facts for recognized SEC filer names or tickers. Annual and quarterly filing values retain SEC filing URLs and period-end metadata; common ratios and cash-flow metrics are calculated in Python. SEC requests use the configured `SEC_USER_AGENT` contact string. Companies without SEC filings, including most non-U.S. listings, need another financial provider or the configured OpenAI web-search path.
 
 ## Phase 4: research dashboard
 
 The React workspace connects to the research-job API, creates research runs, refreshes job status, keeps a recent-job list, and displays completed reports with source links and deterministic metric tables. Vite proxies `/api` requests to the local FastAPI server during development. Start the frontend with `cd frontend && pnpm install && pnpm dev` after starting the API, Redis, and worker.
+
+## Phase 5: historical market analysis
+
+The market specialist resolves company names or symbols with Alpha Vantage and retrieves the latest 100 daily OHLCV observations when `ALPHA_VANTAGE_API_KEY` is set. It calculates 1-day, 1-week, 1-month, and 3-month historical returns, 20-day annualized volatility, and maximum drawdown in Python. The report includes a price history chart, source link, provider symbol, and as-of date. These are raw as-traded daily closes; they are historical, not real-time, and are not adjusted for dividends or stock splits. Alpha Vantage free keys provide 100 daily observations; full history and adjusted series require premium access. Symbol coverage and regional exchange suffixes depend on Alpha Vantage's symbol search.
 
 ## Repository layout
 

@@ -9,7 +9,7 @@ from app.core.config import settings
 SPECIALIST_INSTRUCTIONS = """You are the {specialty} research specialist for FinSight AI.
 Use only the supplied source records. Do not add facts from memory, infer missing financial
 figures, or present delayed or historical data as current. Do not recalculate supplied deterministic
-financial metrics. Every factual claim must cite one or
+financial or market metrics. Every factual claim must cite one or
 more supplied source IDs. If the sources do not support a conclusion, state the limitation and
 leave the claims list empty. Put factual findings only in the claims list; the summary must only
 describe the analysis scope. Return only the requested structured result."""
@@ -40,7 +40,13 @@ async def analyze_evidence(
                     {
                         "company": company,
                         "request": prompt,
-                        "sources": [source.model_dump(mode="json") for source in sources],
+                        "sources": [
+                            source.model_dump(
+                                mode="json",
+                                exclude={"data"} if specialty == Specialty.MARKET else None,
+                            )
+                            for source in sources
+                        ],
                         "deterministic_metrics": computed_metrics,
                     },
                     ensure_ascii=False,

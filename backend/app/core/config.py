@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://finsight:finsight@localhost:5432/finsight"
     redis_url: str = "redis://localhost:6379/0"
     sec_user_agent: str | None = None
+    alpha_vantage_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
     openai_model: str = "gpt-4.1-mini"
     google_api_key: SecretStr | None = None

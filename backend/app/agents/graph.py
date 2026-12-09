@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from app.agents.analysis import analyze_evidence
 from app.agents.financial_calculations import calculate_financial_metrics
+from app.agents.market_calculations import calculate_market_metrics
 from app.agents.schemas import AgentFinding, EvidenceClaim, Specialty
 from app.agents.sources import collect_evidence, register_default_providers
 from app.agents.web_research import research_with_web_search
@@ -23,6 +24,17 @@ SPECIALIST_LABELS = {
     Specialty.NEWS: "News research",
     Specialty.COMPETITORS: "Competitor research",
     Specialty.RISK: "Risk analysis",
+}
+MARKET_METRIC_LABELS = {
+    "latest_close": "Latest daily close (raw provider currency)",
+    "latest_price_date": "Latest market date",
+    "return_1d_pct": "1-day price return (%)",
+    "return_1w_pct": "1-week price return (%)",
+    "return_1m_pct": "1-month price return (%)",
+    "return_3m_pct": "3-month price return (%)",
+    "annualized_volatility_20d_pct": "Annualized volatility (20 trading days, %)",
+    "max_drawdown_pct": "Maximum drawdown (100 observations, %)",
+    "observations": "Daily observations",
 }
 
 
@@ -110,6 +122,24 @@ async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any
                         },
                     }
                 )
+        elif specialty == Specialty.MARKET:
+            for source in sources:
+                if source.data is None:
+                    continue
+                price_series = source.data.get("price_series")
+                if not isinstance(price_series, list):
+                    continue
+                calculated = calculate_market_metrics(price_series)
+                if calculated:
+                    computed_metrics.append(
+                        {
+                            "source_id": source.id,
+                            "values": {
+                                name: str(value) if value is not None else None
+                                for name, value in calculated.items()
+                            },
+                        }
+                    )
         if not sources and settings.openai_api_key is not None:
             finding = await research_with_web_search(
                 specialty, state["company"], state["prompt"], computed_metrics
@@ -120,7 +150,12 @@ async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any
                 "No SEC filing data was retrieved. Set SEC_USER_AGENT and confirm the company "
                 "has SEC filings, or configure an OpenAI key/other regional source."
                 if specialty == Specialty.FINANCIAL
-                else "No evidence source was retrieved; no factual claims were made."
+                else (
+                    "No historical market data was retrieved. Set ALPHA_VANTAGE_API_KEY and "
+                    "provide an identifiable listed-company name or ticker."
+                    if specialty == Specialty.MARKET
+                    else "No evidence source was retrieved; no factual claims were made."
+                )
             )
             finding = AgentFinding(
                 specialty=specialty,
@@ -259,7 +294,18 @@ def render_report(state: ResearchState) -> dict[str, dict[str, Any]]:
                 source_id = metric_set["source_id"]
                 for name, value in metric_set["values"].items():
                     display_value = value if value is not None else "Unavailable"
-                    sections.append(f"| {name} | {display_value} | [{source_id}] |")
+                    label = MARKET_METRIC_LABELS.get(name, name)
+                    if name.endswith("_pct") and value is not None:
+                        try:
+                            display_value = f"{float(value):.2f}"
+                        except ValueError:
+                            pass
+                    elif name == "observations" and value is not None:
+                        try:
+                            display_value = str(int(float(value)))
+                        except ValueError:
+                            pass
+                    sections.append(f"| {label} | {display_value} | [{source_id}] |")
         if finding.limitations:
             sections.append("Limitations: " + " ".join(finding.limitations))
     sections.append("## Sources")
@@ -277,7 +323,14 @@ def render_report(state: ResearchState) -> dict[str, dict[str, Any]]:
             "executive_summary": summary,
             "body_markdown": "\n\n".join(sections),
             "citations": [
-                source.model_dump(mode="json", exclude={"data"})
+                {
+                    **source.model_dump(mode="json", exclude={"data"}),
+                    **(
+                        {"data": source.data}
+                        if source.data and isinstance(source.data.get("price_series"), list)
+                        else {}
+                    ),
+                }
                 for source in sources_by_id.values()
             ],
         }

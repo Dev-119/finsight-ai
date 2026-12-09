@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import './style.css';
+
+const PriceHistoryChart = lazy(() => import('./MarketChart'));
 
 const API = import.meta.env.VITE_API_URL ?? '/api/v1';
 
@@ -16,7 +18,8 @@ type Job = {
   updated_at: string;
 };
 
-type Citation = { id: string; title: string; url: string; publisher: string; as_of_date?: string | null };
+type PricePoint = { date: string; close: number; open?: number; high?: number; low?: number; volume?: number };
+type Citation = { id: string; title: string; url: string; publisher: string; as_of_date?: string | null; data?: { symbol?: string; region?: string; currency?: string; adjusted?: boolean; price_series?: PricePoint[] } };
 type Report = { id: string; job_id: string; title: string; executive_summary: string; body_markdown: string; citations: Citation[]; generated_at: string };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -153,7 +156,7 @@ function App() {
           {activeJob.status === 'failed' && <div className="error-box"><strong>This research run could not finish.</strong><p>{activeJob.error_message ?? 'Check that the API, Redis, and research worker are running.'}</p></div>}
           {activeJob.status === 'succeeded' && reportQuery.isLoading && <div className="running-state"><div className="loader"/><div><strong>Preparing your report</strong><p>Loading the saved report and citations…</p></div></div>}
           {reportQuery.isError && <div className="error-box">Could not load the report: {reportQuery.error.message}</div>}
-          {reportQuery.data && <div className="report-content"><div className="executive-summary"><span>EXECUTIVE SUMMARY</span><p>{reportQuery.data.executive_summary}</p></div><ReportBody markdown={reportQuery.data.body_markdown}/><div className="sources"><div className="sources-head"><h3>Sources</h3><span>{reportQuery.data.citations.length} records</span></div>{reportQuery.data.citations.map((source) => <a className="source-card" key={source.id} href={source.url} target="_blank" rel="noreferrer"><span className="source-badge">↗</span><span><strong>{source.title}</strong><small>{source.publisher}{source.as_of_date ? ` · As of ${source.as_of_date}` : ''}</small></span><span className="external">↗</span></a>)}</div></div>}
+          {reportQuery.data && <div className="report-content"><div className="executive-summary"><span>EXECUTIVE SUMMARY</span><p>{reportQuery.data.executive_summary}</p></div>{reportQuery.data.citations.filter((source) => source.data?.price_series?.length).map((source) => <Suspense key={source.id} fallback={<div className="market-chart">Loading price history…</div>}><PriceHistoryChart source={source}/></Suspense>)}<ReportBody markdown={reportQuery.data.body_markdown}/><div className="sources"><div className="sources-head"><h3>Sources</h3><span>{reportQuery.data.citations.length} records</span></div>{reportQuery.data.citations.map((source) => <a className="source-card" key={source.id} href={source.url} target="_blank" rel="noreferrer"><span className="source-badge">↗</span><span><strong>{source.title}</strong><small>{source.publisher}{source.as_of_date ? ` · As of ${source.as_of_date}` : ''}</small></span><span className="external">↗</span></a>)}</div></div>}
         </section>}
         {!activeJob && <section className="empty-state"><div className="empty-graphic"><span>F</span><i/><i/><i/></div><p className="eyebrow">YOUR WORKSPACE IS READY</p><h2>What would you like to research?</h2><p>Start with a company name or ticker. Your previous reports will stay here for easy access.</p></section>}
         {jobsQuery.isError && <div className="toast-error">Unable to load research history: {jobsQuery.error.message}</div>}

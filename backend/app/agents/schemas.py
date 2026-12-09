@@ -25,7 +25,7 @@ class EvidenceSource(BaseModel):
     as_of_date: date | None = None
     retrieved_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     excerpt: str | None = None
-    data: dict[str, int | float | str | None] | None = None
+    data: dict[str, Any] | None = None
 
 
 class EvidenceClaim(BaseModel):

@@ -18,9 +18,11 @@ def register_provider(specialty: Specialty, provider: EvidenceProvider) -> None:
 
 
 def register_default_providers() -> None:
+    from app.agents.market_data import AlphaVantageMarketProvider
     from app.agents.sec_financials import SECCompanyFactsProvider
 
     register_provider(Specialty.FINANCIAL, SECCompanyFactsProvider())
+    register_provider(Specialty.MARKET, AlphaVantageMarketProvider())
 
 
 async def collect_evidence(
