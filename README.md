@@ -41,6 +41,10 @@ Research jobs are dispatched through Celery and coordinated by a LangGraph fan-o
 
 The financial specialist uses SEC EDGAR company facts for recognized SEC filer names or tickers. Annual and quarterly filing values retain SEC filing URLs and period-end metadata; common ratios and cash-flow metrics are calculated in Python. SEC requests use the configured `SEC_USER_AGENT` contact string. Companies without SEC filings, including most non-U.S. listings, need another provider or the configured OpenAI web-search path; market, news, competitor, and risk sections still rely on web research.
 
+## Phase 4: research dashboard
+
+The React workspace connects to the research-job API, creates research runs, refreshes job status, keeps a recent-job list, and displays completed reports with source links and deterministic metric tables. Vite proxies `/api` requests to the local FastAPI server during development. Start the frontend with `cd frontend && pnpm install && pnpm dev` after starting the API, Redis, and worker.
+
 ## Repository layout
 
 - `backend/`: API and agent system
