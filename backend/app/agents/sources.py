@@ -17,6 +17,12 @@ def register_provider(specialty: Specialty, provider: EvidenceProvider) -> None:
     _providers[specialty] = provider
 
 
+def register_default_providers() -> None:
+    from app.agents.sec_financials import SECCompanyFactsProvider
+
+    register_provider(Specialty.FINANCIAL, SECCompanyFactsProvider())
+
+
 async def collect_evidence(
     specialty: Specialty, company: str, prompt: str
 ) -> list[EvidenceSource]:

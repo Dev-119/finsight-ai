@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from app.agents.analysis import analyze_evidence
 from app.agents.financial_calculations import calculate_financial_metrics
 from app.agents.schemas import AgentFinding, EvidenceClaim, Specialty
-from app.agents.sources import collect_evidence
+from app.agents.sources import collect_evidence, register_default_providers
 from app.agents.web_research import research_with_web_search
 from app.core.config import settings
 from app.db.session import SessionFactory
@@ -116,34 +116,50 @@ async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any
             )
             execution_status = "succeeded" if finding.sources else "skipped"
         elif not sources:
+            limitation = (
+                "No SEC filing data was retrieved. Set SEC_USER_AGENT and confirm the company "
+                "has SEC filings, or configure an OpenAI key/other regional source."
+                if specialty == Specialty.FINANCIAL
+                else "No evidence source was retrieved; no factual claims were made."
+            )
             finding = AgentFinding(
                 specialty=specialty,
                 status="unavailable",
                 summary=(
                     f"{SPECIALIST_LABELS[specialty]} could not produce findings because no "
-                    "source connector is configured for this domain."
+                    "source returned usable evidence."
                 ),
-                limitations=["No evidence source was retrieved; no factual claims were made."],
+                limitations=[limitation],
             )
             execution_status = "skipped"
         else:
-            analysis = await analyze_evidence(
-                specialty,
-                state["company"],
-                state["prompt"],
-                sources,
-                computed_metrics,
-            )
+            if settings.openai_api_key is not None:
+                analysis = await analyze_evidence(
+                    specialty,
+                    state["company"],
+                    state["prompt"],
+                    sources,
+                    computed_metrics,
+                )
+                claims = analysis.claims
+                limitations = analysis.limitations
+            else:
+                claims = []
+                limitations = [
+                    "No model is configured; only retrieved data and deterministic metrics "
+                    "are shown."
+                ]
             finding = AgentFinding(
                 specialty=specialty,
                 status="complete",
                 summary=(
-                    f"Reviewed {len(sources)} source record(s); see the cited claims below."
+                    f"Retrieved {len(sources)} source record(s); see source-linked data and "
+                    "deterministic calculations below."
                 ),
-                claims=analysis.claims,
+                claims=claims,
                 sources=sources,
                 metrics=computed_metrics,
-                limitations=analysis.limitations,
+                limitations=limitations,
             )
             execution_status = "succeeded"
         await set_execution_state(
@@ -204,8 +220,8 @@ def render_report(state: ResearchState) -> dict[str, dict[str, Any]]:
         )
     elif sources_by_id:
         summary = (
-            "Sources were retrieved, but no claims passed citation validation. "
-            "The report includes the source records and specialist limitations."
+            "Sources were retrieved. Deterministic calculations and source metadata are shown; "
+            "specialist limitations explain any missing narrative analysis."
         )
     else:
         summary = (
@@ -269,6 +285,7 @@ def render_report(state: ResearchState) -> dict[str, dict[str, Any]]:
 
 
 def build_research_graph():
+    register_default_providers()
     graph = StateGraph(ResearchState)
     graph.add_node("plan", plan_research)
     graph.add_node("specialist", run_specialist)

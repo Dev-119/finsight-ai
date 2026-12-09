@@ -11,7 +11,7 @@ A multi-agent financial research platform. This repository starts with a local-f
 
 ## Quick start
 
-1. Copy `.env.example` to `.env` and add an OpenAI API key if you want to enable model-backed research.
+1. Copy `.env.example` to `.env`, replace the SEC contact placeholder with your contact email, and add an OpenAI API key if you want web research and model analysis.
 2. If Docker Desktop is installed under your user account, add its bundled CLI to this shell: `export PATH="$HOME/Applications/Docker.app/Contents/Resources/bin:$PATH"`.
 3. Start infrastructure: `docker compose up -d postgres redis`.
 4. Apply the database schema and start the API: `cd backend && source .venv/bin/activate && alembic upgrade head && uvicorn app.main:app --reload`.
@@ -36,6 +36,10 @@ Create a job with `POST /api/v1/research-jobs`, for example:
 ## Phase 2: agent orchestration
 
 Research jobs are dispatched through Celery and coordinated by a LangGraph fan-out workflow with financial, market, news, competitor, and risk specialists. Findings are checked against returned source URLs before they enter the report, and agent attempts and results are persisted. When `OPENAI_API_KEY` is configured, each specialist can perform one hosted web search and produce source-linked claims. Without it, the specialists mark their sections unavailable. Web search and model tokens can incur OpenAI API charges; one research job can issue up to five specialist requests.
+
+## Phase 3: primary financial source
+
+The financial specialist uses SEC EDGAR company facts for recognized SEC filer names or tickers. Annual and quarterly filing values retain SEC filing URLs and period-end metadata; common ratios and cash-flow metrics are calculated in Python. SEC requests use the configured `SEC_USER_AGENT` contact string. Companies without SEC filings, including most non-U.S. listings, need another provider or the configured OpenAI web-search path; market, news, competitor, and risk sections still rely on web research.
 
 ## Repository layout
 
