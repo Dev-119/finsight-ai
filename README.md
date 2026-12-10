@@ -53,6 +53,10 @@ The market specialist resolves company names or symbols with Alpha Vantage and r
 
 Upload selectable-text PDFs to the Reference library for an exact company name. PDFs are limited to 10 MB, 200 pages, and 400 text chunks. Pages are embedded with OpenAI `text-embedding-3-small` and persisted with pgvector; research retrieves up to five company-matched passages using reciprocal-rank fusion of vector similarity and PostgreSQL full-text search. Retrieved passages cite the original PDF and page. Scanned PDFs need OCR first. Upload and retrieval require `OPENAI_API_KEY` and may incur embedding charges. Set `PUBLIC_API_BASE_URL` to the deployed API base so report citations link back to uploaded files.
 
+## Phase 7: global financial statements
+
+For companies without SEC XBRL records, the financial specialist can use Alpha Vantage's symbol search and annual/quarterly income statement, balance sheet, and cash-flow endpoints when `ALPHA_VANTAGE_API_KEY` is configured. SEC remains the first source for its filers; Alpha Vantage provides a regional fallback. Growth and return metrics use matched fiscal periods, and all calculations remain deterministic. Availability and request limits depend on the provider plan.
+
 ## Repository layout
 
 - `backend/`: API and agent system

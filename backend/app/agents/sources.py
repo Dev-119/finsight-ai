@@ -31,12 +31,16 @@ def register_additional_provider(specialty: Specialty, provider: EvidenceProvide
 
 
 def register_default_providers() -> None:
+    from app.agents.alpha_financials import AlphaVantageFinancialProvider
     from app.agents.market_data import AlphaVantageMarketProvider
     from app.agents.sec_financials import SECCompanyFactsProvider
     from app.rag.provider import DocumentEvidenceProvider
 
     register_provider(Specialty.FINANCIAL, SECCompanyFactsProvider())
     register_provider(Specialty.MARKET, AlphaVantageMarketProvider())
+    register_additional_provider(
+        Specialty.FINANCIAL, AlphaVantageFinancialProvider()
+    )
     document_provider = DocumentEvidenceProvider()
     for specialty in Specialty:
         register_additional_provider(specialty, document_provider)
@@ -47,6 +51,10 @@ async def collect_evidence(
 ) -> list[EvidenceSource]:
     sources = []
     for provider in _providers.get(specialty, []):
+        if getattr(provider, "fallback", False) and any(
+            source.publisher == "U.S. SEC EDGAR" for source in sources
+        ):
+            continue
         try:
             sources.extend(
                 await provider.collect(company=company, prompt=prompt, specialty=specialty)

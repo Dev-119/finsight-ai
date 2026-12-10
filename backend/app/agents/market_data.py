@@ -17,6 +17,7 @@ API_URL = "https://www.alphavantage.co/query"
 DOCS_URL = "https://www.alphavantage.co/documentation/#daily"
 CACHE_TTL_SECONDS = 3600
 _cache: dict[str, tuple[float, list[EvidenceSource]]] = {}
+_symbol_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
 
 
 def _clean_symbol_match(query: str, payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -32,6 +33,15 @@ def _clean_symbol_match(query: str, payload: dict[str, Any]) -> dict[str, Any] |
     for match in candidates:
         if " ".join(str(match.get("2. name", "")).casefold().split()) == normalized_query:
             return match
+    partial_matches = [
+        match
+        for match in candidates
+        if normalized_query
+        in " ".join(str(match.get("2. name", "")).casefold().split())
+        or " ".join(str(match.get("2. name", "")).casefold().split()) in normalized_query
+    ]
+    if len(partial_matches) == 1:
+        return partial_matches[0]
     return next(
         (
             match
@@ -40,6 +50,39 @@ def _clean_symbol_match(query: str, payload: dict[str, Any]) -> dict[str, Any] |
         ),
         None,
     )
+
+
+async def resolve_alpha_symbol(
+    client: httpx.AsyncClient, query: str, api_key: str
+) -> dict[str, Any] | None:
+    """Resolve a company query once and cache its Alpha Vantage symbol metadata."""
+    cleaned = query.strip()
+    if (
+        cleaned
+        and cleaned == cleaned.upper()
+        and len(cleaned) <= 24
+        and not any(character.isspace() for character in cleaned)
+        and all(character.isalnum() or character in ".-_" for character in cleaned)
+    ):
+        return {
+            "1. symbol": cleaned,
+            "2. name": cleaned,
+            "4. region": "region not specified",
+            "8. currency": "provider currency not specified",
+        }
+
+    cache_key = cleaned.casefold()
+    cached = _symbol_cache.get(cache_key)
+    if cached is not None and time() - cached[0] < CACHE_TTL_SECONDS:
+        return deepcopy(cached[1])
+    response = await client.get(
+        API_URL,
+        params={"function": "SYMBOL_SEARCH", "keywords": cleaned, "apikey": api_key},
+    )
+    response.raise_for_status()
+    match = _clean_symbol_match(cleaned, response.json())
+    _symbol_cache[cache_key] = (time(), match)
+    return deepcopy(match)
 
 
 def _parse_score(value: Any) -> float:
@@ -103,12 +146,7 @@ class AlphaVantageMarketProvider:
 
         api_key = settings.alpha_vantage_api_key.get_secret_value()
         async with httpx.AsyncClient(timeout=httpx.Timeout(20.0)) as client:
-            search_response = await client.get(
-                API_URL,
-                params={"function": "SYMBOL_SEARCH", "keywords": company, "apikey": api_key},
-            )
-            search_response.raise_for_status()
-            symbol_match = _clean_symbol_match(company, search_response.json())
+            symbol_match = await resolve_alpha_symbol(client, company, api_key)
             if symbol_match is None:
                 return []
 
