@@ -51,7 +51,7 @@ The market specialist resolves company names or symbols with Alpha Vantage and r
 
 ## Phase 6: PDF library and RAG
 
-Upload selectable-text PDFs to the Reference library for an exact company name. PDFs are limited to 10 MB, 200 pages, and 400 text chunks. Pages are embedded with OpenAI `text-embedding-3-small` and persisted with pgvector; research retrieves up to five company-matched passages using reciprocal-rank fusion of vector similarity and PostgreSQL full-text search. Retrieved passages cite the original PDF and page. Scanned PDFs need OCR first. Upload and retrieval require `OPENAI_API_KEY` and may incur embedding charges. Set `PUBLIC_API_BASE_URL` to the deployed API base so report citations link back to uploaded files.
+Upload selectable-text PDFs to the Reference library for an exact company name. PDFs are limited to 10 MB, 200 pages, and 400 text chunks. Pages are embedded with OpenAI `text-embedding-3-small` and persisted with pgvector; research retrieves up to five company-matched passages using reciprocal-rank fusion of vector similarity and PostgreSQL full-text search. Retrieved passages cite the original PDF and page. Scanned PDFs need OCR first. Upload and retrieval require `OPENAI_API_KEY` and may incur embedding charges; indexing token counts are stored per PDF. Set `PUBLIC_API_BASE_URL` to the deployed API base so report citations link back to uploaded files.
 
 ## Phase 7: global financial statements
 
@@ -60,6 +60,10 @@ For companies without SEC XBRL records, the financial specialist can use Alpha V
 ## Phase 8: evidence verification and retries
 
 The report pipeline recomputes financial and market metric sets from their cited source data and drops mismatches. When narrative claims exist, a separate structured verifier checks that the cited records support each claim; unsupported or unverified claims are omitted. A compact evidence-quality score is added to the report. Transient network, rate-limit, and upstream server errors are retried with bounded backoff. Independent claim verification adds one model request per report with claims and may incur API charges.
+
+## Phase 9: access control and usage visibility
+
+Set `API_AUTH_TOKEN` (generate with `openssl rand -hex 32`) to protect research and document endpoints; the frontend exchanges it for a 12-hour HTTP-only, same-site session cookie. `APP_ENV=production` requires a 32-character token and rejects wildcard host/CORS settings. Configure `ALLOWED_HOSTS` and `CORS_ORIGINS` for the deployed host and serve the frontend and API from the same site. Optional LangSmith tracing is enabled with `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY`. Reports and document records show provider token usage; dollar cost is not estimated because prices and plans vary.
 
 ## Repository layout
 

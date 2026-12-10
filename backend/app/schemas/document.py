@@ -12,4 +12,5 @@ class SourceDocumentRead(BaseModel):
     filename: str
     page_count: int
     chunk_count: int
+    embedding_tokens: int
     created_at: datetime

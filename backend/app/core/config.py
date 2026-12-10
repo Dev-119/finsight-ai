@@ -16,6 +16,8 @@ class Settings(BaseSettings):
 
     app_name: str = "FinSight AI"
     app_env: str = "development"
+    api_auth_token: SecretStr | None = None
+    allowed_hosts: str = "localhost,127.0.0.1,127.0.0.1"
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     database_url: str = "postgresql+asyncpg://finsight:finsight@localhost:5432/finsight"

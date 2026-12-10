@@ -5,6 +5,7 @@ from sqlalchemy.orm import load_only
 
 from app.agents.schemas import EvidenceSource, Specialty
 from app.core.config import settings
+from app.core.usage import record_embedding_usage
 from app.db.session import SessionFactory
 from app.models.source_document import DocumentChunk, SourceDocument
 from app.rag.embeddings import embed_texts
@@ -34,7 +35,9 @@ class DocumentEvidenceProvider:
                 f"Company: {company}\nSpecialist area: {specialty.value}\n"
                 f"Research question: {prompt}"
             )
-            query_embedding = (await embed_texts([query]))[0]
+            embedding_result = await embed_texts([query])
+            record_embedding_usage(embedding_result.prompt_tokens)
+            query_embedding = embedding_result.vectors[0]
             company_filter = func.lower(SourceDocument.company) == normalized_company
             distance = DocumentChunk.embedding.cosine_distance(query_embedding).label("distance")
             vector_result = await session.execute(

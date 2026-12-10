@@ -21,7 +21,7 @@ async def analyze_evidence(
     prompt: str,
     sources: list[EvidenceSource],
     computed_metrics: list[dict[str, object]],
-) -> AnalysisResult:
+) -> tuple[AnalysisResult, dict[str, int | str]]:
     if not sources:
         raise ValueError("Analysis requires at least one retrieved source.")
     if settings.openai_api_key is None:
@@ -31,7 +31,7 @@ async def analyze_evidence(
         model=settings.openai_model,
         api_key=settings.openai_api_key.get_secret_value(),
         temperature=0,
-    ).with_structured_output(AnalysisResult)
+    ).with_structured_output(AnalysisResult, include_raw=True)
     response = await model.ainvoke(
         [
             SystemMessage(content=SPECIALIST_INSTRUCTIONS.format(specialty=specialty.value)),
@@ -54,6 +54,21 @@ async def analyze_evidence(
             ),
         ]
     )
-    if not isinstance(response, AnalysisResult):
-        return AnalysisResult.model_validate(response)
-    return response
+    if response.get("parsing_error") is not None:
+        raise ValueError("The analysis model returned an invalid structured result.")
+    raw = response["raw"]
+    parsed = response["parsed"]
+    result = parsed if isinstance(parsed, AnalysisResult) else AnalysisResult.model_validate(parsed)
+    raw_usage = raw.usage_metadata or raw.response_metadata.get("token_usage", {})
+    usage = {
+        "provider": "openai",
+        "model": settings.openai_model,
+        "prompt_tokens": int(raw_usage.get("input_tokens", raw_usage.get("prompt_tokens", 0))),
+        "completion_tokens": int(
+            raw_usage.get("output_tokens", raw_usage.get("completion_tokens", 0))
+        ),
+        "total_tokens": int(raw_usage.get("total_tokens", 0)),
+    }
+    if usage["total_tokens"] == 0:
+        usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
+    return result, usage

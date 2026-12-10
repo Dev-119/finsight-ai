@@ -21,16 +21,24 @@ type Job = {
 type PricePoint = { date: string; close: number; open?: number; high?: number; low?: number; volume?: number };
 type Citation = { id: string; title: string; url: string; publisher: string; as_of_date?: string | null; data?: { symbol?: string; region?: string; currency?: string; adjusted?: boolean; price_series?: PricePoint[] } };
 type Report = { id: string; job_id: string; title: string; executive_summary: string; body_markdown: string; citations: Citation[]; generated_at: string };
-type SourceDocument = { id: string; company: string; filename: string; page_count: number; chunk_count: number; created_at: string };
+type SourceDocument = { id: string; company: string; filename: string; page_count: number; chunk_count: number; embedding_tokens: number; created_at: string };
+type Session = { authenticated: boolean; auth_required: boolean };
+
+class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API}${path}`, {
     ...init,
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json', ...init?.headers },
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => null) as { detail?: string } | null;
-    throw new Error(payload?.detail ?? `Request failed (${response.status})`);
+    throw new ApiError(payload?.detail ?? `Request failed (${response.status})`, response.status);
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
@@ -85,6 +93,27 @@ function App() {
   const [documentFile, setDocumentFile] = useState<File | null>(null);
   const [fileInputKey, setFileInputKey] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem('finsight:last-job'));
+  const [accessKey, setAccessKey] = useState('');
+  const sessionQuery = useQuery({
+    queryKey: ['session'],
+    queryFn: () => request<Session>('/session'),
+    retry: false,
+  });
+  const authenticate = useMutation({
+    mutationFn: (apiKey: string) => request<void>('/session', { method: 'POST', body: JSON.stringify({ api_key: apiKey }) }),
+    onSuccess: async () => {
+      setAccessKey('');
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['session'] }),
+        client.invalidateQueries({ queryKey: ['jobs'] }),
+        client.invalidateQueries({ queryKey: ['documents'] }),
+      ]);
+    },
+  });
+  const logout = useMutation({
+    mutationFn: () => request<void>('/session', { method: 'DELETE' }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ['session'] }),
+  });
   const jobsQuery = useQuery({
     queryKey: ['jobs'],
     queryFn: () => request<Job[]>('/research-jobs?limit=30'),
@@ -124,7 +153,7 @@ function App() {
       const form = new FormData();
       form.append('company', documentCompany.trim());
       form.append('file', documentFile);
-      const response = await fetch(`${API}/documents`, { method: 'POST', body: form });
+      const response = await fetch(`${API}/documents`, { method: 'POST', body: form, credentials: 'include' });
       if (!response.ok) {
         const payload = await response.json().catch(() => null) as { detail?: string } | null;
         throw new Error(payload?.detail ?? `Upload failed (${response.status})`);
@@ -164,7 +193,8 @@ function App() {
       <div className="sidebar-bottom"><div className="connection-dot"/><span>Connected to FinSight API</span></div>
     </aside>
     <main className="main-area">
-      <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> Research desk</div><div className="topbar-right"><span className="data-label"><i/> EVIDENCE FIRST</span><div className="avatar">FS</div></div></header>
+      <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> Research desk</div><div className="topbar-right"><span className="data-label"><i/> EVIDENCE FIRST</span>{sessionQuery.data?.auth_required && sessionQuery.data.authenticated && <button className="logout-button" onClick={() => logout.mutate()}>Sign out</button>}<div className="avatar">FS</div></div></header>
+      {sessionQuery.data?.auth_required && !sessionQuery.data.authenticated && <div className="auth-overlay"><form className="auth-card" onSubmit={(event) => { event.preventDefault(); authenticate.mutate(accessKey); }}><span className="brand-mark">F</span><p className="eyebrow">SECURE WORKSPACE</p><h2>Enter your access key</h2><p>Use the API access key configured for this FinSight deployment.</p><label htmlFor="access-key">API ACCESS KEY</label><input id="access-key" type="password" value={accessKey} onChange={(event) => setAccessKey(event.target.value)} autoComplete="current-password" required/><button className="primary-button" disabled={authenticate.isPending}>{authenticate.isPending ? 'Connecting…' : 'Connect to workspace'}</button>{authenticate.isError && <p className="error-message">{authenticate.error.message}</p>}</form></div>}
       <div className="content">
         <section className="welcome-row"><div><p className="eyebrow">MULTI-AGENT EQUITY RESEARCH</p><h1>Research desk<span className="period">.</span></h1><p className="subhead">Company intelligence, grounded in filings and traceable sources.</p></div><div className="date-chip"><span>LOCAL DATE</span><strong>{new Intl.DateTimeFormat(undefined, { dateStyle: 'full' }).format(new Date())}</strong></div></section>
         <section className="workspace-grid">
@@ -193,7 +223,7 @@ function App() {
           </form><div className="document-list">
             {documentsQuery.isLoading && <p className="side-empty">Loading source library…</p>}
             {documentsQuery.isError && <p className="error-message">Unable to load documents: {documentsQuery.error.message}</p>}
-            {documentsQuery.data?.map((document) => <div className="document-row" key={document.id}><span className="pdf-icon">PDF</span><span className="document-copy"><strong>{document.filename}</strong><small>{document.company} · {document.page_count} pages · {document.chunk_count} passages</small></span><a href={`${API}/documents/${document.id}/file`} target="_blank" rel="noreferrer" aria-label={`Open ${document.filename}`}>↗</a><button type="button" onClick={() => deleteDocument.mutate(document.id)} disabled={deleteDocument.isPending} aria-label={`Remove ${document.filename}`}>×</button></div>)}
+            {documentsQuery.data?.map((document) => <div className="document-row" key={document.id}><span className="pdf-icon">PDF</span><span className="document-copy"><strong>{document.filename}</strong><small>{document.company} · {document.page_count} pages · {document.chunk_count} passages · {document.embedding_tokens.toLocaleString()} indexing tokens</small></span><a href={`${API}/documents/${document.id}/file`} target="_blank" rel="noreferrer" aria-label={`Open ${document.filename}`}>↗</a><button type="button" onClick={() => deleteDocument.mutate(document.id)} disabled={deleteDocument.isPending} aria-label={`Remove ${document.filename}`}>×</button></div>)}
             {!documentsQuery.isLoading && !documentsQuery.isError && !documentsQuery.data?.length && <p className="library-empty">Uploaded source PDFs will appear here.</p>}
           </div></div>
         </section>

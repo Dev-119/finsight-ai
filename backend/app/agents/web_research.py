@@ -141,7 +141,14 @@ async def research_with_web_search(
         limitations.append("The search returned no usable source metadata.")
     if parsed.claims and not claims:
         limitations.append("Claims without a matching returned source URL were omitted.")
-    usage = response.usage.model_dump(mode="json", exclude_none=True) if response.usage else {}
+    raw_usage = response.usage
+    usage = {
+        "provider": "openai",
+        "model": settings.openai_model,
+        "prompt_tokens": int(raw_usage.input_tokens) if raw_usage else 0,
+        "completion_tokens": int(raw_usage.output_tokens) if raw_usage else 0,
+        "total_tokens": int(raw_usage.total_tokens) if raw_usage else 0,
+    }
     return AgentFinding(
         specialty=specialty,
         status="complete" if sources else "unavailable",

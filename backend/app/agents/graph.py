@@ -18,6 +18,7 @@ from app.agents.verification import independently_verify_claims
 from app.agents.web_research import research_with_web_search
 from app.core.config import settings
 from app.core.retry import retry_transient
+from app.core.usage import begin_embedding_usage, end_embedding_usage, get_embedding_usage
 from app.db.session import SessionFactory
 from app.evaluation.scoring import evaluate_evidence_quality
 from app.models.agent_execution import AgentExecution
@@ -53,6 +54,7 @@ class ResearchState(TypedDict, total=False):
     findings: Annotated[list[dict[str, Any]], operator.add]
     verified_findings: list[dict[str, Any]]
     evaluation: dict[str, int | float | None]
+    token_usage: dict[str, int | str]
     report: dict[str, Any]
 
 
@@ -110,10 +112,12 @@ async def set_execution_state(
 
 async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any]]]:
     specialty = Specialty(state["specialty"])
-    await set_execution_state(state["execution_id"], "running", started=True)
+    usage_token = begin_embedding_usage()
 
     try:
+        await set_execution_state(state["execution_id"], "running", started=True)
         sources = await collect_evidence(specialty, state["company"], state["prompt"])
+        embedding_usage_tokens = get_embedding_usage()
         computed_metrics: list[dict[str, Any]] = []
         if specialty == Specialty.FINANCIAL:
             for source in sources:
@@ -181,7 +185,7 @@ async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any
             execution_status = "skipped"
         else:
             if settings.openai_api_key is not None:
-                analysis = await retry_transient(
+                analysis, usage = await retry_transient(
                     lambda: analyze_evidence(
                         specialty,
                         state["company"],
@@ -194,10 +198,12 @@ async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any
                 limitations = analysis.limitations
             else:
                 claims = []
+                usage = {}
                 limitations = [
                     "No model is configured; only retrieved data and deterministic metrics "
                     "are shown."
                 ]
+                usage = {}
             finding = AgentFinding(
                 specialty=specialty,
                 status="complete",
@@ -208,9 +214,11 @@ async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any
                 claims=claims,
                 sources=sources,
                 metrics=computed_metrics,
+                usage={**usage, "embedding_tokens": embedding_usage_tokens},
                 limitations=limitations,
             )
             execution_status = "succeeded"
+        finding.usage["embedding_tokens"] = embedding_usage_tokens
         await set_execution_state(
             state["execution_id"], execution_status, output_data=finding.as_json()
         )
@@ -220,6 +228,7 @@ async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any
             status="failed",
             summary=f"{SPECIALIST_LABELS[specialty]} did not complete.",
             limitations=["The specialist encountered an error; no factual claims were included."],
+            usage={"embedding_tokens": get_embedding_usage()},
         )
         await set_execution_state(
             state["execution_id"],
@@ -227,6 +236,8 @@ async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any
             output_data=finding.as_json(),
             error_message=type(exc).__name__,
         )
+    finally:
+        end_embedding_usage(usage_token)
     return {"findings": [finding.as_json()]}
 
 
@@ -315,10 +326,11 @@ async def verify_findings(
         verified.append(finding.as_json())
 
     check_results: dict[str, Any] = {}
+    verifier_usage: dict[str, int | str] = {}
     verification_failed = False
     if claim_candidates:
         try:
-            check_results = await retry_transient(
+            check_results, verifier_usage = await retry_transient(
                 lambda: independently_verify_claims(claim_candidates, source_map)
             )
         except Exception:
@@ -356,7 +368,31 @@ async def verify_findings(
         metric_sets_checked=metric_sets_checked,
         metric_sets_passed=metric_sets_passed,
     )
-    return {"verified_findings": verified, "evaluation": evaluation}
+    provider_usage = {
+        key: sum(
+            int(finding.usage.get(key, 0))
+            for finding in findings_by_index
+            if isinstance(finding.usage.get(key, 0), (int, float))
+        )
+        + int(verifier_usage.get(key, 0))
+        for key in (
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "embedding_tokens",
+        )
+    }
+    provider_usage["provider"] = "openai"
+    provider_usage["model"] = settings.openai_model
+    if not provider_usage["total_tokens"]:
+        provider_usage["total_tokens"] = (
+            provider_usage["prompt_tokens"] + provider_usage["completion_tokens"]
+        )
+    return {
+        "verified_findings": verified,
+        "evaluation": evaluation,
+        "token_usage": provider_usage,
+    }
 
 
 def render_report(state: ResearchState) -> dict[str, dict[str, Any]]:
@@ -395,6 +431,20 @@ def render_report(state: ResearchState) -> dict[str, dict[str, Any]]:
             f"{evaluation.get('metric_sets_checked', 0)} matched their source data.",
         ]
     )
+    token_usage = state.get("token_usage", {})
+    if token_usage.get("total_tokens", 0):
+        sections.extend(
+            [
+                "## Model usage",
+                f"- {token_usage.get('model', settings.openai_model)}: "
+                f"{token_usage.get('prompt_tokens', 0)} input + "
+                f"{token_usage.get('completion_tokens', 0)} output = "
+                f"{token_usage.get('total_tokens', 0)} tokens.",
+                "- Document retrieval embeddings: "
+                f"{token_usage.get('embedding_tokens', 0)} tokens. "
+                "Provider pricing is not inferred.",
+            ]
+        )
     for finding in findings:
         sections.extend(
             [

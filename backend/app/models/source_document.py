@@ -31,6 +31,9 @@ class SourceDocument(Base):
     content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     page_count: Mapped[int] = mapped_column(Integer, nullable=False)
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    embedding_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

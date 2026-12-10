@@ -50,7 +50,7 @@ async def upload_document(
         raise HTTPException(status_code=422, detail="The PDF could not be parsed.") from exc
 
     try:
-        embeddings = await embed_texts([chunk[2] for chunk in chunks])
+        embedding_result = await embed_texts([chunk[2] for chunk in chunks])
     except OpenAIError as exc:
         logger.exception("Document embedding request failed")
         raise HTTPException(
@@ -66,6 +66,7 @@ async def upload_document(
         content=content,
         page_count=len(pages),
         chunk_count=len(chunks),
+        embedding_tokens=embedding_result.prompt_tokens,
     )
     session.add(document)
     await session.flush()
@@ -79,7 +80,7 @@ async def upload_document(
                 embedding=embedding,
             )
             for (chunk_index, page_number, chunk_text), embedding in zip(
-                chunks, embeddings, strict=True
+                chunks, embedding_result.vectors, strict=True
             )
         ]
     )
@@ -103,6 +104,7 @@ async def list_documents(
                 SourceDocument.filename,
                 SourceDocument.page_count,
                 SourceDocument.chunk_count,
+                SourceDocument.embedding_tokens,
                 SourceDocument.created_at,
             )
         )

@@ -32,11 +32,11 @@ claims false, including claims that mix supported and unsupported material."""
 
 async def independently_verify_claims(
     candidates: list[dict[str, Any]], sources: dict[str, EvidenceSource]
-) -> dict[str, ClaimVerification]:
+) -> tuple[dict[str, ClaimVerification], dict[str, int | str]]:
     if not candidates:
-        return {}
+        return {}, {}
     if settings.openai_api_key is None:
-        return {}
+        return {}, {}
 
     claim_source_ids = {
         source_id
@@ -64,7 +64,7 @@ async def independently_verify_claims(
         model=settings.openai_model,
         api_key=settings.openai_api_key.get_secret_value(),
         temperature=0,
-    ).with_structured_output(ClaimVerificationBatch)
+    ).with_structured_output(ClaimVerificationBatch, include_raw=True)
     response = await retry_transient(
         lambda: model.ainvoke(
             [
@@ -78,9 +78,25 @@ async def independently_verify_claims(
             ]
         )
     )
-    parsed = (
-        response
-        if isinstance(response, ClaimVerificationBatch)
-        else ClaimVerificationBatch.model_validate(response)
+    if response.get("parsing_error") is not None:
+        raise ValueError("The evidence verifier returned an invalid structured result.")
+    raw = response["raw"]
+    parsed = response["parsed"]
+    batch = (
+        parsed
+        if isinstance(parsed, ClaimVerificationBatch)
+        else ClaimVerificationBatch.model_validate(parsed)
     )
-    return {result.claim_id: result for result in parsed.results}
+    raw_usage = raw.usage_metadata or raw.response_metadata.get("token_usage", {})
+    usage = {
+        "provider": "openai",
+        "model": settings.openai_model,
+        "prompt_tokens": int(raw_usage.get("input_tokens", raw_usage.get("prompt_tokens", 0))),
+        "completion_tokens": int(
+            raw_usage.get("output_tokens", raw_usage.get("completion_tokens", 0))
+        ),
+        "total_tokens": int(raw_usage.get("total_tokens", 0)),
+    }
+    if usage["total_tokens"] == 0:
+        usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
+    return {result.claim_id: result for result in batch.results}, usage
