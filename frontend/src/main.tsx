@@ -21,6 +21,7 @@ type Job = {
 type PricePoint = { date: string; close: number; open?: number; high?: number; low?: number; volume?: number };
 type Citation = { id: string; title: string; url: string; publisher: string; as_of_date?: string | null; data?: { symbol?: string; region?: string; currency?: string; adjusted?: boolean; price_series?: PricePoint[] } };
 type Report = { id: string; job_id: string; title: string; executive_summary: string; body_markdown: string; citations: Citation[]; generated_at: string };
+type SourceDocument = { id: string; company: string; filename: string; page_count: number; chunk_count: number; created_at: string };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API}${path}`, {
@@ -31,6 +32,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const payload = await response.json().catch(() => null) as { detail?: string } | null;
     throw new Error(payload?.detail ?? `Request failed (${response.status})`);
   }
+  if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
 
@@ -79,6 +81,9 @@ function App() {
   const client = useQueryClient();
   const [company, setCompany] = useState('');
   const [prompt, setPrompt] = useState('Analyze the latest annual and quarterly financial performance, key metrics, and major risks.');
+  const [documentCompany, setDocumentCompany] = useState('');
+  const [documentFile, setDocumentFile] = useState<File | null>(null);
+  const [fileInputKey, setFileInputKey] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem('finsight:last-job'));
   const jobsQuery = useQuery({
     queryKey: ['jobs'],
@@ -108,6 +113,33 @@ function App() {
     queryFn: () => request<Report>(`/research-jobs/${activeJob!.id}/report`),
     enabled: activeJob?.status === 'succeeded',
     retry: false,
+  });
+  const documentsQuery = useQuery({
+    queryKey: ['documents'],
+    queryFn: () => request<SourceDocument[]>('/documents'),
+  });
+  const uploadDocument = useMutation({
+    mutationFn: async () => {
+      if (!documentFile || !documentCompany.trim()) throw new Error('Enter a company and select a PDF.');
+      const form = new FormData();
+      form.append('company', documentCompany.trim());
+      form.append('file', documentFile);
+      const response = await fetch(`${API}/documents`, { method: 'POST', body: form });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null) as { detail?: string } | null;
+        throw new Error(payload?.detail ?? `Upload failed (${response.status})`);
+      }
+      return response.json() as Promise<SourceDocument>;
+    },
+    onSuccess: async () => {
+      setDocumentFile(null);
+      setFileInputKey((key) => key + 1);
+      await client.invalidateQueries({ queryKey: ['documents'] });
+    },
+  });
+  const deleteDocument = useMutation({
+    mutationFn: (id: string) => request<void>(`/documents/${id}`, { method: 'DELETE' }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ['documents'] }),
   });
 
   function submit(event: FormEvent) {
@@ -149,6 +181,21 @@ function App() {
               ['01', 'Financial analysis', 'Filings & ratios', '◒'], ['02', 'Market research', 'Price performance', '↗'], ['03', 'News research', 'Company & industry', '▤'], ['04', 'Competitor research', 'Peer landscape', '⌘'], ['05', 'Risk analysis', 'Risk factors', '△'],
             ].map(([n, title, desc, icon]) => <div className="specialist" key={n}><span className="specialist-icon">{icon}</span><span className="specialist-name"><strong>{title}</strong><small>{desc}</small></span><span className="parallel-mark">{n}</span></div>)}</div>
           </div>
+        </section>
+        <section className="panel library-panel"><div className="panel-heading"><div><span className="step-number">03</span><div><h2>Reference library</h2><p>Upload company PDFs to ground specialist findings in your documents.</p></div></div><span className="library-count">{documentsQuery.data?.length ?? 0} FILES</span></div>
+          <div className="library-layout"><form className="document-form" onSubmit={(event) => { event.preventDefault(); uploadDocument.mutate(); }}>
+            <label htmlFor="document-company">MATCH THIS COMPANY</label><div className="input-wrap"><span>⌕</span><input id="document-company" value={documentCompany} onChange={(event) => setDocumentCompany(event.target.value)} placeholder="Use the same company name as your research run" required maxLength={200}/></div>
+            <label htmlFor="document-file">PDF DOCUMENT</label><input className="file-input" key={fileInputKey} id="document-file" type="file" accept="application/pdf,.pdf" onChange={(event) => setDocumentFile(event.target.files?.[0] ?? null)}/>
+            <div className="form-footer"><span>Selectable text · up to 10 MB</span><button className="primary-button" disabled={uploadDocument.isPending || !documentFile}>{uploadDocument.isPending ? 'Indexing…' : <>Upload and index <span>↗</span></>}</button></div>
+            <p className="library-hint">Text is extracted by page, embedded, and stored for semantic retrieval. Scanned PDFs need OCR. Embeddings use your OpenAI API key.</p>
+            {uploadDocument.isError && <p className="error-message">{uploadDocument.error.message}</p>}
+            {deleteDocument.isError && <p className="error-message">{deleteDocument.error.message}</p>}
+          </form><div className="document-list">
+            {documentsQuery.isLoading && <p className="side-empty">Loading source library…</p>}
+            {documentsQuery.isError && <p className="error-message">Unable to load documents: {documentsQuery.error.message}</p>}
+            {documentsQuery.data?.map((document) => <div className="document-row" key={document.id}><span className="pdf-icon">PDF</span><span className="document-copy"><strong>{document.filename}</strong><small>{document.company} · {document.page_count} pages · {document.chunk_count} passages</small></span><a href={`${API}/documents/${document.id}/file`} target="_blank" rel="noreferrer" aria-label={`Open ${document.filename}`}>↗</a><button type="button" onClick={() => deleteDocument.mutate(document.id)} disabled={deleteDocument.isPending} aria-label={`Remove ${document.filename}`}>×</button></div>)}
+            {!documentsQuery.isLoading && !documentsQuery.isError && !documentsQuery.data?.length && <p className="library-empty">Uploaded source PDFs will appear here.</p>}
+          </div></div>
         </section>
         {activeJob && <section className="panel result-panel">
           <div className="result-heading"><div><p className="eyebrow">RESEARCH RUN · {activeJob.id.slice(0, 8).toUpperCase()}</p><h2>{activeJob.company}</h2><span className="result-date">Requested {dateLabel(activeJob.created_at)}</span></div><Status status={activeJob.status}/></div>

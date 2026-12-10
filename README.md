@@ -49,6 +49,10 @@ The React workspace connects to the research-job API, creates research runs, ref
 
 The market specialist resolves company names or symbols with Alpha Vantage and retrieves the latest 100 daily OHLCV observations when `ALPHA_VANTAGE_API_KEY` is set. It calculates 1-day, 1-week, 1-month, and 3-month historical returns, 20-day annualized volatility, and maximum drawdown in Python. The report includes a price history chart, source link, provider symbol, and as-of date. These are raw as-traded daily closes; they are historical, not real-time, and are not adjusted for dividends or stock splits. Alpha Vantage free keys provide 100 daily observations; full history and adjusted series require premium access. Symbol coverage and regional exchange suffixes depend on Alpha Vantage's symbol search.
 
+## Phase 6: PDF library and RAG
+
+Upload selectable-text PDFs to the Reference library for an exact company name. PDFs are limited to 10 MB, 200 pages, and 400 text chunks. Pages are embedded with OpenAI `text-embedding-3-small` and persisted with pgvector; research retrieves up to five company-matched passages using reciprocal-rank fusion of vector similarity and PostgreSQL full-text search. Retrieved passages cite the original PDF and page. Scanned PDFs need OCR first. Upload and retrieval require `OPENAI_API_KEY` and may incur embedding charges. Set `PUBLIC_API_BASE_URL` to the deployed API base so report citations link back to uploaded files.
+
 ## Repository layout
 
 - `backend/`: API and agent system

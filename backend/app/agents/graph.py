@@ -110,7 +110,10 @@ async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any
         computed_metrics: list[dict[str, Any]] = []
         if specialty == Specialty.FINANCIAL:
             for source in sources:
-                if source.data is None:
+                if source.data is None or not any(
+                    metric in source.data
+                    for metric in ("revenue", "net_income", "operating_income")
+                ):
                     continue
                 calculated = calculate_financial_metrics(source.data)
                 computed_metrics.append(

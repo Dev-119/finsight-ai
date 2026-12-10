@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     alpha_vantage_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
     openai_model: str = "gpt-4.1-mini"
+    public_api_base_url: str = "http://localhost:8000/api/v1"
     google_api_key: SecretStr | None = None
     langsmith_tracing: bool = False
     langsmith_api_key: SecretStr | None = None
