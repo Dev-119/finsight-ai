@@ -57,6 +57,10 @@ Upload selectable-text PDFs to the Reference library for an exact company name. 
 
 For companies without SEC XBRL records, the financial specialist can use Alpha Vantage's symbol search and annual/quarterly income statement, balance sheet, and cash-flow endpoints when `ALPHA_VANTAGE_API_KEY` is configured. SEC remains the first source for its filers; Alpha Vantage provides a regional fallback. Growth and return metrics use matched fiscal periods, and all calculations remain deterministic. Availability and request limits depend on the provider plan.
 
+## Phase 8: evidence verification and retries
+
+The report pipeline recomputes financial and market metric sets from their cited source data and drops mismatches. When narrative claims exist, a separate structured verifier checks that the cited records support each claim; unsupported or unverified claims are omitted. A compact evidence-quality score is added to the report. Transient network, rate-limit, and upstream server errors are retried with bounded backoff. Independent claim verification adds one model request per report with claims and may incur API charges.
+
 ## Repository layout
 
 - `backend/`: API and agent system

@@ -1,7 +1,9 @@
 import logging
+from functools import partial
 from typing import Protocol
 
 from app.agents.schemas import EvidenceSource, Specialty
+from app.core.retry import retry_transient
 
 
 class EvidenceProvider(Protocol):
@@ -56,9 +58,13 @@ async def collect_evidence(
         ):
             continue
         try:
-            sources.extend(
-                await provider.collect(company=company, prompt=prompt, specialty=specialty)
+            collect = partial(
+                provider.collect,
+                company=company,
+                prompt=prompt,
+                specialty=specialty,
             )
+            sources.extend(await retry_transient(collect))
         except Exception:
             logger.exception(
                 "Evidence provider failed",

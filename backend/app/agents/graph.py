@@ -1,3 +1,5 @@
+import logging
+import math
 import operator
 from datetime import UTC, datetime
 from typing import Annotated, Any, TypedDict
@@ -12,12 +14,16 @@ from app.agents.financial_calculations import calculate_financial_metrics
 from app.agents.market_calculations import calculate_market_metrics
 from app.agents.schemas import AgentFinding, EvidenceClaim, Specialty
 from app.agents.sources import collect_evidence, register_default_providers
+from app.agents.verification import independently_verify_claims
 from app.agents.web_research import research_with_web_search
 from app.core.config import settings
+from app.core.retry import retry_transient
 from app.db.session import SessionFactory
+from app.evaluation.scoring import evaluate_evidence_quality
 from app.models.agent_execution import AgentExecution
 
 SPECIALTIES = tuple(Specialty)
+logger = logging.getLogger(__name__)
 SPECIALIST_LABELS = {
     Specialty.FINANCIAL: "Financial analysis",
     Specialty.MARKET: "Market research",
@@ -46,6 +52,7 @@ class ResearchState(TypedDict, total=False):
     execution_ids: dict[str, str]
     findings: Annotated[list[dict[str, Any]], operator.add]
     verified_findings: list[dict[str, Any]]
+    evaluation: dict[str, int | float | None]
     report: dict[str, Any]
 
 
@@ -144,8 +151,10 @@ async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any
                         }
                     )
         if not sources and settings.openai_api_key is not None:
-            finding = await research_with_web_search(
-                specialty, state["company"], state["prompt"], computed_metrics
+            finding = await retry_transient(
+                lambda: research_with_web_search(
+                    specialty, state["company"], state["prompt"], computed_metrics
+                )
             )
             execution_status = "succeeded" if finding.sources else "skipped"
         elif not sources:
@@ -172,12 +181,14 @@ async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any
             execution_status = "skipped"
         else:
             if settings.openai_api_key is not None:
-                analysis = await analyze_evidence(
-                    specialty,
-                    state["company"],
-                    state["prompt"],
-                    sources,
-                    computed_metrics,
+                analysis = await retry_transient(
+                    lambda: analyze_evidence(
+                        specialty,
+                        state["company"],
+                        state["prompt"],
+                        sources,
+                        computed_metrics,
+                    )
                 )
                 claims = analysis.claims
                 limitations = analysis.limitations
@@ -219,31 +230,133 @@ async def run_specialist(state: SpecialistInput) -> dict[str, list[dict[str, Any
     return {"findings": [finding.as_json()]}
 
 
-def verify_findings(state: ResearchState) -> dict[str, list[dict[str, Any]]]:
+def _values_match(expected: Any, actual: Any) -> bool:
+    if expected is None or actual is None:
+        return expected is None and actual is None
+    try:
+        return math.isclose(float(expected), float(actual), rel_tol=1e-9, abs_tol=1e-9)
+    except (TypeError, ValueError):
+        return str(expected) == str(actual)
+
+
+async def verify_findings(
+    state: ResearchState,
+) -> dict[str, list[dict[str, Any]] | dict[str, int | float | None]]:
     verified: list[dict[str, Any]] = []
+    source_map: dict[str, Any] = {}
+    claim_candidates: list[dict[str, Any]] = []
+    candidate_locations: dict[str, tuple[int, EvidenceClaim]] = {}
+    claims_received = 0
+    citation_valid_claims = 0
+    metric_sets_checked = 0
+    metric_sets_passed = 0
     for raw_finding in state.get("findings", []):
         try:
             finding = AgentFinding.model_validate(raw_finding)
         except ValidationError:
             continue
         source_ids = {source.id for source in finding.sources}
-        finding.metrics = [
-            metric
-            for metric in finding.metrics
-            if metric.get("source_id") in source_ids
-        ]
-        supported_claims: list[EvidenceClaim] = []
-        omitted_claims = False
-        for claim in finding.claims:
-            if claim.citation_ids and set(claim.citation_ids).issubset(source_ids):
-                supported_claims.append(claim)
+        finding_sources = {source.id: source for source in finding.sources}
+        source_map.update(finding_sources)
+        validated_metrics: list[dict[str, Any]] = []
+        for metric_set in finding.metrics:
+            metric_sets_checked += 1
+            source = finding_sources.get(metric_set.get("source_id"))
+            if source is None or source.data is None:
+                continue
+            if finding.specialty == Specialty.FINANCIAL and any(
+                key in source.data for key in ("revenue", "net_income", "operating_income")
+            ):
+                expected_metrics = calculate_financial_metrics(source.data)
+            elif finding.specialty == Specialty.MARKET and isinstance(
+                source.data.get("price_series"), list
+            ):
+                expected_metrics = calculate_market_metrics(source.data["price_series"])
             else:
-                omitted_claims = True
-        if omitted_claims:
+                continue
+            actual_metrics = metric_set.get("values", {})
+            metrics_match = (
+                isinstance(actual_metrics, dict)
+                and set(actual_metrics) == set(expected_metrics)
+                and all(
+                    _values_match(value, actual_metrics.get(name))
+                    for name, value in expected_metrics.items()
+                )
+            )
+            if metrics_match:
+                validated_metrics.append(metric_set)
+                metric_sets_passed += 1
+        if len(validated_metrics) != len(finding.metrics):
+            finding.limitations.append(
+                "Metric sets that failed deterministic source-data validation were omitted."
+            )
+        finding.metrics = validated_metrics
+
+        finding_index = len(verified)
+        invalid_claims = False
+        for claim_index, claim in enumerate(finding.claims):
+            claims_received += 1
+            if not claim.citation_ids or not set(claim.citation_ids).issubset(source_ids):
+                invalid_claims = True
+                continue
+            citation_valid_claims += 1
+            claim_id = f"{finding_index}:{claim_index}"
+            claim_candidates.append(
+                {
+                    "claim_id": claim_id,
+                    "statement": claim.statement,
+                    "citation_ids": claim.citation_ids,
+                }
+            )
+            candidate_locations[claim_id] = (finding_index, claim)
+        if invalid_claims:
             finding.limitations.append("Claims without matching source citations were omitted.")
-        finding.claims = supported_claims
+        finding.claims = []
         verified.append(finding.as_json())
-    return {"verified_findings": verified}
+
+    check_results: dict[str, Any] = {}
+    verification_failed = False
+    if claim_candidates:
+        try:
+            check_results = await retry_transient(
+                lambda: independently_verify_claims(claim_candidates, source_map)
+            )
+        except Exception:
+            logger.exception("Independent claim verification failed")
+            verification_failed = True
+
+    supported_claims = 0
+    findings_by_index = [AgentFinding.model_validate(item) for item in verified]
+    for claim_id, (finding_index, claim) in candidate_locations.items():
+        check = check_results.get(claim_id)
+        if (
+            check is not None
+            and check.supported
+            and set(check.citation_ids) == set(claim.citation_ids)
+        ):
+            findings_by_index[finding_index].claims.append(claim)
+            supported_claims += 1
+        else:
+            limitations = findings_by_index[finding_index].limitations
+            message = (
+                "Independent claim verification failed; narrative claims were omitted."
+                if verification_failed
+                else "Unsupported or unverified narrative claims were omitted."
+            )
+            if message not in limitations:
+                limitations.append(message)
+
+    for index, finding in enumerate(findings_by_index):
+        verified[index] = finding.as_json()
+
+    evaluation = evaluate_evidence_quality(
+        claims_received=claims_received,
+        citation_valid_claims=citation_valid_claims,
+        claims_supported=supported_claims,
+        metric_sets_checked=metric_sets_checked,
+        metric_sets_passed=metric_sets_passed,
+    )
+    return {"verified_findings": verified, "evaluation": evaluation}
 
 
 def render_report(state: ResearchState) -> dict[str, dict[str, Any]]:
@@ -269,8 +382,19 @@ def render_report(state: ResearchState) -> dict[str, dict[str, Any]]:
 
     sections: list[str] = [
         "# Research coverage",
-        "This report contains only claims that passed source ID validation.",
+        "Narrative claims were checked against their cited source records; calculations were "
+        "recomputed from their retrieved inputs.",
     ]
+    evaluation = state.get("evaluation", {})
+    sections.extend(
+        [
+            "## Evidence validation",
+            f"- Narrative claims: {evaluation.get('claims_supported', 0)} of "
+            f"{evaluation.get('claims_received', 0)} passed citation and support checks.",
+            f"- Deterministic metric sets: {evaluation.get('metric_sets_passed', 0)} of "
+            f"{evaluation.get('metric_sets_checked', 0)} matched their source data.",
+        ]
+    )
     for finding in findings:
         sections.extend(
             [
