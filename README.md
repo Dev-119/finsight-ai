@@ -65,6 +65,14 @@ The report pipeline recomputes financial and market metric sets from their cited
 
 Set `API_AUTH_TOKEN` (generate with `openssl rand -hex 32`) to protect research and document endpoints; the frontend exchanges it for a 12-hour HTTP-only, same-site session cookie. `APP_ENV=production` requires a 32-character token and rejects wildcard host/CORS settings. Configure `ALLOWED_HOSTS` and `CORS_ORIGINS` for the deployed host and serve the frontend and API from the same site. Optional LangSmith tracing is enabled with `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY`. Reports and document records show provider token usage; dollar cost is not estimated because prices and plans vary.
 
+## Phase 10: deployment and delivery
+
+The repository includes non-root backend and frontend images, a same-site Nginx API proxy, a one-shot migration service, and Compose services for the API, worker, PostgreSQL, Redis, and UI. The GitHub Actions workflow builds the backend and frontend and builds both container images on pushes and pull requests. No cloud account or deployment credentials are stored in the repository.
+
+For a single Linux VM, install Docker Engine and the Compose plugin, clone this repository, copy `.env.example` to `.env`, and set unique random `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, and `API_AUTH_TOKEN` values. Keep database and Redis passwords URL-safe (letters and numbers) unless you URL-encode them in `DATABASE_URL` and `REDIS_URL`. Set `APP_ENV=production`, `ALLOWED_HOSTS` to the public hostname, `CORS_ORIGINS` to the site origin, and `PUBLIC_API_BASE_URL` to `https://your-host/api/v1`. Configure provider keys as needed. Then run `docker compose --profile app up -d --build`. Compose runs Alembic migrations before the API starts; check `docker compose ps` and `docker compose logs api worker` for service status.
+
+Only the web port is exposed by the application stack. PostgreSQL and Redis ports bind to loopback for local administration; leave `DB_BIND_ADDRESS=127.0.0.1`. Put a TLS reverse proxy or managed HTTPS load balancer in front of port 8080, restrict inbound firewall access to HTTPS, and set `WEB_PORT` if another local port is needed. Back up the `postgres_data` volume and protect `.env` with owner-only read permissions. For managed databases, replace the Compose database endpoints and disable the bundled database services. Deployments with multiple API replicas should run migrations once as a release step before rolling out the new version.
+
 ## Repository layout
 
 - `backend/`: API and agent system
